@@ -1,0 +1,13 @@
+# Haelt die per Commit-SHA gepinnten Actions aktuell (rgb-skillset code/references/security.md).
+# Ein gebuendelter PR pro Quartal; neue Versionen erst nach 7 Tagen (Schutz vor kompromittierten Releases).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: quarterly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
