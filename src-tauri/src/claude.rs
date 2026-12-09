@@ -75,7 +75,7 @@ pub fn signed_in(user_data: &Path) -> Option<String> {
 }
 
 /// `Claude_<publisher id>`, the package family the data folder is named after.
-fn package_family(user_data: &Path) -> String {
+pub fn package_family(user_data: &Path) -> String {
     let leaf = user_data.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     format!("Claude_{}", leaf.trim_start_matches("claude_").trim_start_matches("Claude_"))
 }
@@ -95,6 +95,12 @@ pub fn start(user_data: &Path) -> Result<(), String> {
 pub fn start_instance(main: &Path, user_data: &Path) -> Result<(), String> {
     let arg = format!("--user-data-dir=\"{}\"", user_data.display());
     win::activate(&format!("{}!Claude", package_family(main)), &arg).map_err(|e| format!("Claude starten: {e}"))
+}
+
+/// Claude's logo as the Start menu shows it, 256 px, from the installed package.
+pub fn logo(main: &Path) -> Option<PathBuf> {
+    let path = crate::shell::package_path(&package_family(main))?.join("assets").join("Square44x44Logo.targetsize-256_altform-unplated.png");
+    path.is_file().then_some(path)
 }
 
 /// Claude's own data folders under `%LOCALAPPDATA%\Claude-Data`, which a Desktop started without `--user-data-dir` uses.
@@ -166,7 +172,8 @@ pub fn is_running(user_data: &Path) -> bool {
     !claude_processes(user_data).is_empty()
 }
 
-fn claude_pids(user_data: &Path) -> Vec<u32> {
+/// The processes of the Claude Desktop on `user_data` (with its Code engines).
+pub fn claude_pids(user_data: &Path) -> Vec<u32> {
     claude_processes(user_data).into_iter().map(|(id, _)| id).collect()
 }
 

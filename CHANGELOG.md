@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-beta.1 – 2026-12-09
+
+- **An account as an app of its own**: *App* on an account (or right-click › *Als App «Claude (Name)» einrichten*) puts `Claude (Name)` in the Start menu and on the desktop. It opens that account's own Claude Desktop window, also when the tray app is not running yet, and can be pinned to the taskbar. The same thing as a copy of Claude per account, without the copies: one installed Claude that keeps updating itself, a data folder per account as before. Right-click › *App … entfernen* takes the shortcuts away again; renamed accounts get their shortcuts renamed.
+- **Telling the windows apart**: every Claude Desktop window carries its account's name in the title (`Claude (Name)`), the main one too. An account's own window gets a taskbar button of its own with the account's name and an icon of its own: Claude's logo with the account's initials in its colour, the same colour as in the panel. Before, all windows shared one Claude button.
+- **Right-click menu on an account**: switch, show or open its window, terminal, set up or remove its app.
+- `--app <uuid> on|off` sets an account's app up or removes it from the command line.
+
 ## 0.3.0 – 2026-11-27
 
 First final release of the 0.3 line; the same as 0.3.0-beta.3. Since 0.2.1: Claude Desktop per account in its own window, live limits for every account, daily pace mark on the weekly bar, clickable account card, and releases built on a GitHub-hosted runner. Details in the beta entries below.

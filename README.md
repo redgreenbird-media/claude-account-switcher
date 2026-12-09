@@ -19,6 +19,8 @@ The app starts with Windows and sits in the tray (right-click › *Mit Windows s
 - **Tray panel** (click the icon): every saved account with name, e-mail, 5-hour and weekly limit, reset times and when the figures were taken. *Wechseln* switches, *Account hinzufügen* signs out so another account can sign in.
 - **Switching** closes Claude Desktop, saves the current login, puts the other one back and starts Claude again. Only the login moves: the session cookies, the web storage of the claude.ai views and two keys of `config.json`. Sessions and settings stay. If a different account than expected is signed in, nothing changes. Log: `%LOCALAPPDATA%\ClaudeAccountSwitcher\switch.log`.
 - **Own window** (*Fenster*, per account): a further Claude Desktop with that account, next to the main one. Each account gets its own data folder `desktop\<uuid>`, started with `--user-data-dir`; Claude keeps such a folder and holds its single-instance lock per folder. The saved login is put in before the first start, so there is no sign-in. *Wechseln* to an account whose window is open closes that window first and takes its login along; the main Desktop's account gets no window. A window downloads its own copy of the Code engine on first use.
+- **App per account** (*App*, or right-click on the account): `Claude (Name)` in the Start menu and on the desktop, which opens the account's own window (as *Fenster* does), also when this app is not running. Pin it to the taskbar like any app. Instead of a copy of Claude per account: one installed Claude that keeps updating, a data folder per account.
+- **Which window is which**: every Claude Desktop window has its account's name in the title. An account's own window gets a taskbar button of its own, named `Claude (Name)`, with Claude's logo and the account's initials in its colour (`icons\<uuid>.ico`, drawn by the panel). The main Desktop keeps Claude's button.
 - **Limits** come from three places and the newest one wins:
   - Live from Anthropic, every minute and when the panel opens: the usage endpoint Claude Desktop asks itself (`/api/oauth/usage`), with each account's own token from the logins Claude keeps (main Desktop, own windows, saved profiles). Exact percentages and reset times, for accounts not in use too. Read only: the tokens are decrypted in memory with the DPAPI-wrapped key in Claude's `Local State`, never written or refreshed, and sent only to `*.anthropic.com`. An expired token is skipped until Claude renews it; the account then shows its last reading.
   - Claude Desktop's own usage samples (`plan-usage-history.json`, the figures of *Settings › Usage*), of the main Desktop and of each account's own window. They carry no reset time: the panel shows *Reset spätestens …*, one window length after the window was first seen in the samples, and a window past that reads 0 %.
@@ -52,9 +54,10 @@ Everything the app keeps is in `%LOCALAPPDATA%\ClaudeAccountSwitcher`:
 | `profiles\<uuid>\` | saved logins, encrypted the way Claude stores them (bound to your Windows user) |
 | `desktop\<uuid>\` | data folder of the account's own Claude Desktop window |
 | `limits\<uuid>.json` | the newest live or mod reading |
+| `icons\<uuid>.ico` | the account's icon for its app, window and taskbar button |
 | `names.json` | names and e-mails read from Claude's cached account data |
 | `view.json` | what the panel shows, for the mod |
-| `app-settings.json` | autostart, last terminal folder |
+| `app-settings.json` | autostart, last terminal folder, the shortcuts written per account |
 | `switch.log` | every switch |
 
 ## Development
@@ -77,6 +80,8 @@ claude plugin test .
 | `src-tauri/src/claude.rs` | Claude Desktop's data folder, signed-in account, closing and starting it |
 | `src-tauri/src/profiles.rs` | saving and restoring logins |
 | `src-tauri/src/instances.rs` | an account's own Desktop window: its folder, login and start |
+| `src-tauri/src/apps.rs` | an account as an app: icon file, shortcuts, taskbar identity |
+| `src-tauri/src/shell.rs` | Windows shell: shortcuts, title and taskbar properties of Claude's windows |
 | `src-tauri/src/usage.rs` | merging Desktop's samples and the readings in `limits\` |
 | `src-tauri/src/live.rs` | live limits from Anthropic's usage endpoint |
 | `src-tauri/src/names.rs` | names, e-mails and organizations from Claude's IndexedDB blobs |

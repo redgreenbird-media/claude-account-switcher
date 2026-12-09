@@ -1,18 +1,20 @@
 // No console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
 mod claude;
 mod instances;
 mod live;
 mod names;
 mod parallel;
 mod profiles;
+mod shell;
 mod usage;
 
 use profiles::{Store, Target};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
@@ -38,6 +40,8 @@ struct Settings {
     /// Off once the user unticks "Mit Windows starten"; on by default.
     no_autostart: bool,
     last_folder: Option<String>,
+    /// The shortcuts written per account ("als App einrichten").
+    apps: BTreeMap<String, Vec<PathBuf>>,
 }
 
 struct App {
@@ -68,6 +72,12 @@ struct AccountView {
     terminal: Option<String>,
     /// Runs in a Claude Desktop window of its own.
     in_window: bool,
+    /// The name its app and window carry: `Claude (<label>)`.
+    label: String,
+    /// What its icon was drawn from, once there is one.
+    icon_key: Option<String>,
+    /// Set up as an app of its own: its shortcuts are there.
+    app: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -127,6 +137,58 @@ impl App {
         self.names.lock().unwrap().get(id).cloned()
     }
 
+    /// The name an account's app and windows carry, once its name or e-mail is known.
+    fn label(&self, id: &str) -> Option<String> {
+        self.names.lock().unwrap().get(id).map(|i| apps::label(&i.name, &i.email)).filter(|l| !l.is_empty())
+    }
+
+    /// Writes the account's shortcuts, or removes them, and keeps where they are.
+    fn set_app(&self, id: &str, on: bool) -> Result<(), String> {
+        let old = self.settings.lock().unwrap().apps.remove(id).unwrap_or_default();
+        apps::remove_shortcuts(&old);
+        let result = if on {
+            let account = self.view().accounts.into_iter().find(|a| a.id == id).ok_or("unbekannter Account")?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            self.store.create_shortcuts(&exe, id, &account.label, &account.email).map(|paths| {
+                self.settings.lock().unwrap().apps.insert(id.to_string(), paths);
+            })
+        } else {
+            self.store.log(&format!("app {id}: shortcuts removed"));
+            Ok(())
+        };
+        self.save_settings();
+        result
+    }
+
+    /// Renames the shortcuts of an account whose name changed since they were written.
+    fn sync_apps(&self, view: &View) {
+        let set: Vec<(String, Vec<PathBuf>)> = self.settings.lock().unwrap().apps.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (id, paths) in set {
+            let Some(a) = view.accounts.iter().find(|a| a.id == id) else { continue };
+            if paths.iter().any(|p| p.exists()) && apps::shortcut_paths(&apps::app_name(&a.label)) != paths {
+                let _ = self.set_app(&id, true);
+            }
+        }
+    }
+
+    /// Account names in the titles of the running Desktops, and their own taskbar button with the
+    /// account's name and icon for the accounts' own windows (the main Desktop keeps Claude's).
+    fn decorate(&self) {
+        let Some(main) = claude::find_user_data() else { return };
+        let Ok(exe) = std::env::current_exe() else { return };
+        if let Some(label) = claude::signed_in(&main).and_then(|id| self.label(&id)) {
+            shell::decorate(&claude::claude_pids(&main), &label, None);
+        }
+        for e in fs::read_dir(self.store.root.join("desktop")).into_iter().flatten().flatten() {
+            let id = e.file_name().to_string_lossy().to_string();
+            let Some(label) = claude::is_uuid(&id).then(|| self.label(&id)).flatten() else { continue };
+            let pids = claude::claude_pids(&e.path());
+            if !pids.is_empty() {
+                shell::decorate(&pids, &label, Some(&self.store.identity(&exe, &id, &label)));
+            }
+        }
+    }
+
     fn view(&self) -> View {
         let now = usage::now_ms();
         let user_data = claude::find_user_data();
@@ -177,7 +239,6 @@ impl App {
                     .unwrap_or_else(|| format!("Account {}", &id[..8]));
                 AccountView {
                     id: id.clone(),
-                    email,
                     name: info.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
                     is_current: Some(id) == current.as_ref(),
                     has_profile: self.store.has_profile(id),
@@ -185,6 +246,10 @@ impl App {
                     windows,
                     terminal: parallel::signed_in_as(id),
                     in_window: Some(id) != current.as_ref() && self.store.instance_running(id),
+                    label: apps::label(&info.as_ref().map(|i| i.name.clone()).unwrap_or_default(), &email),
+                    icon_key: self.store.icon_key(id),
+                    app: self.settings.lock().unwrap().apps.get(id).is_some_and(|p| p.iter().any(|p| p.exists())),
+                    email,
                 }
             })
             .collect();
@@ -224,6 +289,7 @@ fn refresh(app: &AppHandle) -> View {
     file["app"] = serde_json::Value::String(exe);
     let _ = claude::write_json(&st.store.root.join("view.json"), &file);
     let _ = app.emit("view", &view);
+    st.sync_apps(&view);
     view
 }
 
@@ -305,6 +371,43 @@ async fn open_desktop(app: AppHandle, id: String) -> Result<(), String> {
         return Err("ungültige Account-ID".into());
     }
     tauri::async_runtime::spawn_blocking(move || open_window(&app, &id)).await.map_err(|e| e.to_string())?
+}
+
+/// Claude's logo as a data URL, for the panel to draw the accounts' icons on; `None` without Claude.
+#[tauri::command]
+fn claude_logo() -> Option<String> {
+    use base64::Engine as _;
+    let png = fs::read(claude::logo(&claude::find_user_data()?)?).ok()?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+}
+
+/// Keeps the icon the panel drew for an account: PNGs of several sizes, as base64.
+#[tauri::command]
+fn save_icon(app: AppHandle, id: String, key: String, pngs: Vec<String>) -> Result<(), String> {
+    use base64::Engine as _;
+    if !claude::is_uuid(&id) || key.len() > 200 || pngs.len() > 8 {
+        return Err("ungültiges Icon".into());
+    }
+    let pngs = pngs
+        .iter()
+        .map(|p| base64::engine::general_purpose::STANDARD.decode(p.trim_start_matches("data:image/png;base64,")).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if pngs.iter().map(Vec::len).sum::<usize>() > 4 << 20 {
+        return Err("Icon zu gross".into());
+    }
+    app.state::<App>().store.save_icon(&id, &key, &pngs)
+}
+
+/// Sets the account up as an app of its own (shortcuts in the Start menu and on the desktop) or removes it.
+#[tauri::command]
+async fn set_app(app: AppHandle, id: String, on: bool) -> Result<(), String> {
+    if !claude::is_uuid(&id) {
+        return Err("ungültige Account-ID".into());
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || handle.state::<App>().set_app(&id, on)).await.map_err(|e| e.to_string())??;
+    refresh(&app);
+    Ok(())
 }
 
 /// Asks for a folder and opens a terminal there running Claude Code with the account's own login.
@@ -393,7 +496,7 @@ fn set_autostart(app: &AppHandle, on: bool) {
     }
 }
 
-/// `--switch <uuid>` / `--add` / `--desktop <uuid>` (from the Claude Code mod), `--terminal <uuid> <folder>`, else open the panel unless started `--hidden`.
+/// `--switch <uuid>` / `--add` / `--desktop <uuid>` (from the Claude Code mod and the account shortcuts), `--app <uuid> on|off`, `--terminal <uuid> <folder>`, else open the panel unless started `--hidden`.
 fn handle_args(app: &AppHandle, args: &[String]) {
     let pos = |flag: &str| args.iter().position(|a| a == flag);
     let result = if let Some(i) = pos("--switch") {
@@ -405,6 +508,16 @@ fn handle_args(app: &AppHandle, args: &[String]) {
         match args.get(i + 1).filter(|id| claude::is_uuid(id)) {
             Some(id) => open_window(app, id),
             None => Err("--desktop braucht eine Account-ID".into()),
+        }
+    } else if let Some(i) = pos("--app") {
+        // `--app <uuid> on|off`: the panel's App button and its removal.
+        match (args.get(i + 1).filter(|id| claude::is_uuid(id)), args.get(i + 2).map(String::as_str)) {
+            (Some(id), Some(on @ ("on" | "off"))) => {
+                let result = app.state::<App>().set_app(id, on == "on");
+                refresh(app);
+                result
+            }
+            _ => Err("--app braucht eine Account-ID und on oder off".into()),
         }
     } else if pos("--add").is_some() {
         begin_swap(app, Target::New)
@@ -485,7 +598,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _| handle_args(app, &args)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .invoke_handler(tauri::generate_handler![get_view, switch_account, add_account, open_desktop, open_terminal, hide_panel, fit_panel])
+        .invoke_handler(tauri::generate_handler![get_view, switch_account, add_account, open_desktop, open_terminal, set_app, save_icon, claude_logo, hide_panel, fit_panel])
         .setup(|app| {
             let root = claude::local_app_data().join("ClaudeAccountSwitcher");
             fs::create_dir_all(root.join("profiles"))?;
@@ -539,6 +652,12 @@ fn main() {
             std::thread::spawn(move || loop {
                 refresh(&handle);
                 std::thread::sleep(Duration::from_secs(30));
+            });
+            // Account names and icons on the Desktops' windows, soon after a window opens.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                handle.state::<App>().decorate();
+                std::thread::sleep(Duration::from_secs(2));
             });
             // Live limits from Anthropic, every minute and when the panel opens (at most every 15 s).
             let (tx, rx) = mpsc::channel::<()>();

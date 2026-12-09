@@ -38,6 +38,88 @@ function color(email) {
   return COLORS[h % COLORS.length];
 }
 
+// ---- account icons: Claude's logo with the account's initials, for its app and window ----
+
+const ICON_SIZES = [256, 64, 48, 32, 24, 16];
+let logo = null;
+const drawn = new Map();
+
+function logoImage() {
+  logo ??= invoke('claude_logo').then((url) => url && new Promise((done) => {
+    const img = new Image();
+    img.onload = () => done(img);
+    img.onerror = () => done(null);
+    img.src = url;
+  })).catch(() => null);
+  return logo;
+}
+
+function drawIcon(img, size, text, fill) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  if (img) g.drawImage(img, 0, 0, size, size);
+  else {
+    g.fillStyle = '#D97757';
+    g.beginPath();
+    g.roundRect(0, 0, size, size, size * 0.22);
+    g.fill();
+  }
+  // Badge in the lower right corner, with a white ring so it stands apart from the logo.
+  const r = size * 0.3, ring = Math.max(1, size * 0.04), at = size - r - ring;
+  g.fillStyle = '#fff';
+  g.beginPath(); g.arc(at, at, r + ring, 0, 2 * Math.PI); g.fill();
+  g.fillStyle = fill;
+  g.beginPath(); g.arc(at, at, r, 0, 2 * Math.PI); g.fill();
+  // Below 32 px letters are a blur: the colour tells the accounts apart there.
+  if (size >= 32) {
+    g.fillStyle = '#fff';
+    g.font = `600 ${Math.round(r * (text.length > 1 ? 0.92 : 1.1))}px "Segoe UI Variable Display", "Segoe UI", sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, at, at + r * 0.05);
+  }
+  return c.toDataURL('image/png');
+}
+
+// Draws the account's icon unless the app keeps one drawn from the same initials and colour.
+async function ensureIcon(a) {
+  const img = await logoImage();
+  const text = initials(a.name, a.email), fill = color(a.email);
+  const key = `v1|${img ? 'logo' : 'plain'}|${text}|${fill}`;
+  if (a.iconKey === key || drawn.get(a.id) === key) return;
+  drawn.set(a.id, key);
+  await document.fonts.ready;
+  const pngs = ICON_SIZES.map((size) => drawIcon(img, size, text, fill));
+  await invoke('save_icon', { id: a.id, key, pngs }).catch(() => drawn.delete(a.id));
+}
+
+async function setApp(a, on) {
+  if (on) await ensureIcon(a);
+  await invoke('set_app', { id: a.id, on });
+}
+
+// ---- context menu ----
+
+let openMenu = null;
+
+function closeMenu() {
+  openMenu?.remove();
+  openMenu = null;
+}
+
+function showMenu(e, items) {
+  e.preventDefault();
+  closeMenu();
+  openMenu = el('div', { class: 'menu', role: 'menu' },
+    items.filter(Boolean).map(([label, act]) => el('button', { role: 'menuitem', onclick: () => { closeMenu(); act(); } }, label)));
+  document.body.append(openMenu);
+  const { width, height } = openMenu.getBoundingClientRect();
+  openMenu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - width - 4))}px`;
+  openMenu.style.top = `${Math.max(4, e.clientY + height > innerHeight - 4 ? e.clientY - height : e.clientY)}px`;
+  openMenu.querySelector('button')?.focus();
+}
+
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -107,7 +189,15 @@ function card(a, busy) {
     e.preventDefault();
     run(invoke('open_desktop', { id: a.id }));
   };
+  const appName = `Claude (${a.label})`;
+  const menuItems = [
+    !a.isCurrent && !a.inWindow && a.hasProfile && !busy ? ['Wechseln', () => run(invoke('switch_account', { id: a.id }))] : null,
+    showable ? [a.isCurrent ? 'Claude Desktop zeigen' : a.inWindow ? 'Fenster zeigen' : 'In eigenem Fenster öffnen', () => run(invoke('open_desktop', { id: a.id }))] : null,
+    ['Terminal öffnen', () => run(invoke('open_terminal', { id: a.id }))],
+    a.app ? [`App «${appName}» entfernen`, () => run(setApp(a, false))] : [`Als App «${appName}» einrichten`, () => run(setApp(a, true))],
+  ];
   return el('article', {
+    oncontextmenu: (e) => showMenu(e, menuItems),
     class: `card${a.isCurrent ? ' current' : ''}${showable ? ' showable' : ''}`,
     title: showable ? (a.isCurrent ? 'Claude Desktop nach vorne holen' : a.inWindow ? 'Das Claude-Desktop-Fenster dieses Accounts nach vorne holen' : 'Claude Desktop mit diesem Account in einem eigenen Fenster öffnen') : undefined,
     role: showable ? 'button' : undefined,
@@ -132,6 +222,12 @@ function card(a, busy) {
         title: a.terminal ? 'Claude Code mit diesem Account in einem Terminal öffnen' : 'Claude Code mit diesem Account in einem Terminal öffnen – beim ersten Mal mit /login anmelden',
         onclick: () => run(invoke('open_terminal', { id: a.id })),
       }, term, 'Terminal'),
+      a.isCurrent || a.hasProfile || a.inWindow ? el('button', {
+        title: a.app
+          ? `«${appName}» ist im Startmenü und auf dem Desktop. Rechtsklick auf den Account: entfernen`
+          : `Als eigene App einrichten: «${appName}» im Startmenü und auf dem Desktop, öffnet diesen Account im eigenen Fenster`,
+        onclick: () => run(setApp(a, true)),
+      }, a.app ? el('span', { class: 'ok' }, '✓') : null, 'App') : null,
     ),
   );
 }
@@ -148,6 +244,7 @@ function render() {
   if (!view.found) list.append(el('p', { class: 'empty' }, 'Claude Desktop nicht gefunden.'));
   else if (view.accounts.length === 0) list.append(el('p', { class: 'empty' }, 'In Claude Desktop ist niemand angemeldet. Melde dich an, dann erscheint der Account hier.'));
   else for (const a of view.accounts) list.append(card(a, busy));
+  for (const a of view.accounts) ensureIcon(a);
   $('add').disabled = busy || !view.found;
   requestAnimationFrame(() => invoke('fit_panel', { height: document.querySelector('.panel').getBoundingClientRect().height }));
 }
@@ -168,7 +265,13 @@ async function load() {
 
 $('close').addEventListener('click', () => invoke('hide_panel'));
 $('add').addEventListener('click', () => run(invoke('add_account')));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') invoke('hide_panel'); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (openMenu) closeMenu();
+  else invoke('hide_panel');
+});
+document.addEventListener('pointerdown', (e) => { if (openMenu && !openMenu.contains(e.target)) closeMenu(); });
+window.addEventListener('blur', closeMenu);
 listen('view', (e) => { view = e.payload; render(); });
 listen('shown', load);
 setInterval(() => { if (view) { view = { ...view, now: Date.now() }; render(); } }, 60000);

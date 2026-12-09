@@ -59,4 +59,6 @@ button.wide { display: flex; align-items: center; justify-content: center; gap: 
 .foot .ok { color: #3fa66b; }
 .foot .mismatch { color: var(--warn); }
 .empty { color: var(--sub); margin: 4px 2px; }
-.badge.outline { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+.badge.outline { background: transparent; color: var(--accent); border: 1px solid var(--accent); }.menu { position: fixed; z-index: 10; min-width: 200px; padding: 4px; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); }
+.menu button { border: 0; background: transparent; text-align: left; padding: 6px 10px; border-radius: 5px; font-size: 12px; }
+.menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }
