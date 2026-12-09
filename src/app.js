@@ -192,6 +192,7 @@ function card(a, busy) {
   const appName = `Claude (${a.label})`;
   const menuItems = [
     !a.isCurrent && !a.inWindow && a.hasProfile && !busy ? ['Wechseln', () => run(invoke('switch_account', { id: a.id }))] : null,
+    !a.isCurrent && (a.hasProfile || a.inWindow) && !busy ? ['Neu anmelden', () => run(invoke('relogin', { id: a.id }))] : null,
     showable ? [a.isCurrent ? 'Claude Desktop zeigen' : a.inWindow ? 'Fenster zeigen' : 'In eigenem Fenster öffnen', () => run(invoke('open_desktop', { id: a.id }))] : null,
     ['Terminal öffnen', () => run(invoke('open_terminal', { id: a.id }))],
     a.app ? [`App «${appName}» entfernen`, () => run(setApp(a, false))] : [`Als App «${appName}» einrichten`, () => run(setApp(a, true))],
@@ -237,7 +238,10 @@ function render() {
   const busy = !!view.busy;
   const notice = $('notice');
   notice.hidden = !(view.busy || view.error);
-  notice.textContent = view.busy || (view.error ? `Wechsel fehlgeschlagen: ${view.error}` : '');
+  notice.replaceChildren(
+    el('span', {}, view.busy || (view.error ? `Wechsel fehlgeschlagen: ${view.error}` : '')),
+    view.waiting ? el('button', { title: 'Nicht mehr warten: der Account geht unverändert zurück', onclick: () => run(invoke('cancel_relogin')) }, 'Abbrechen') : null,
+  );
   notice.className = `notice${view.error && !view.busy ? ' error' : ''}`;
   const list = $('list');
   list.replaceChildren();

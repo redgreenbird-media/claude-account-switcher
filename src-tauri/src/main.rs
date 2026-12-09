@@ -17,7 +17,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::{mpsc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tauri::{
@@ -33,6 +36,10 @@ const TRAY: &str = "main";
 const WIDTH: f64 = 380.0;
 /// A names lookup that found nothing is tried again after this long (a fresh sign-in fills the cache later).
 const NAMES_RETRY: Duration = Duration::from_secs(120);
+/// How long a new sign-in ("Neu anmelden") is waited for before the account goes back unchanged.
+const RELOGIN_WAIT: Duration = Duration::from_secs(15 * 60);
+/// A new login counts as done once Claude has not changed it for this long (it writes a token per org).
+const RELOGIN_SETTLE: Duration = Duration::from_secs(8);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -52,6 +59,10 @@ struct App {
     busy: Mutex<Option<String>>,
     /// The last switch's error, until the next one.
     error: Mutex<Option<String>>,
+    /// A new sign-in is waited for in the main Desktop ("Neu anmelden").
+    waiting: AtomicBool,
+    /// Asks that wait to stop and give the account back as it is.
+    cancel: AtomicBool,
     hidden_at: Mutex<Option<Instant>>,
     settings: Mutex<Settings>,
     /// Asks the live poll to read now instead of at its next minute.
@@ -86,6 +97,8 @@ struct View {
     found: bool,
     current: Option<String>,
     busy: Option<String>,
+    /// The busy step is the wait for a new sign-in, which can be cancelled.
+    waiting: bool,
     error: Option<String>,
     accounts: Vec<AccountView>,
     now: i64,
@@ -258,6 +271,7 @@ impl App {
             found: user_data.is_some(),
             current,
             busy: self.busy.lock().unwrap().clone(),
+            waiting: self.waiting.load(Ordering::SeqCst),
             error: self.error.lock().unwrap().clone(),
             accounts,
             now,
@@ -307,14 +321,7 @@ fn begin_swap(app: &AppHandle, target: Target) -> Result<(), String> {
         }
         Target::New => "Melde ab für einen neuen Account – Claude startet neu …".into(),
     };
-    {
-        let mut busy = st.busy.lock().unwrap();
-        if busy.is_some() {
-            return Err("Ein Wechsel läuft schon".into());
-        }
-        *busy = Some(what);
-        *st.error.lock().unwrap() = None;
-    }
+    claim(app, what)?;
     refresh(app);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -330,6 +337,107 @@ fn begin_swap(app: &AppHandle, target: Target) -> Result<(), String> {
         refresh(&app);
     });
     Ok(())
+}
+
+/// Takes the busy slot for a switch, or says one is running.
+fn claim(app: &AppHandle, what: String) -> Result<(), String> {
+    let st = app.state::<App>();
+    let mut busy = st.busy.lock().unwrap();
+    if busy.is_some() {
+        return Err("Ein Wechsel läuft schon".into());
+    }
+    *busy = Some(what);
+    *st.error.lock().unwrap() = None;
+    Ok(())
+}
+
+/// A new sign-in for an account whose login Claude calls too old, in the main Desktop.
+///
+/// An account's own window cannot sign in again: the browser hands the sign-in back with a
+/// `claude://` link, and Windows opens those in the main Desktop (the package itself, started
+/// without `--user-data-dir`). So the account is switched into the main Desktop, where the user
+/// signs in; once Claude holds a new login for the same account, the main Desktop's account comes
+/// back and the window opens again with the new login.
+fn begin_relogin(app: &AppHandle, id: String) -> Result<(), String> {
+    let st = app.state::<App>();
+    let main = claude::find_user_data().ok_or("Claude Desktop nicht gefunden")?;
+    let before = claude::signed_in(&main);
+    if before.as_deref() == Some(id.as_str()) {
+        return Err("Dieser Account ist im Haupt-Desktop angemeldet: dort direkt neu anmelden".into());
+    }
+    let account = st.view().accounts.into_iter().find(|a| a.id == id).ok_or("unbekannter Account")?;
+    if !account.has_profile && !account.in_window {
+        return Err(format!("kein gespeicherter Login für {}", account.email));
+    }
+    claim(app, format!("Wechsle {} in den Haupt-Desktop zum Neu-Anmelden …", account.email))?;
+    st.cancel.store(false, Ordering::SeqCst);
+    refresh(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let st = app.state::<App>();
+        let result = relogin_steps(&app, &main, &id, &account.email, before.as_deref(), account.in_window);
+        st.waiting.store(false, Ordering::SeqCst);
+        *st.busy.lock().unwrap() = None;
+        *st.error.lock().unwrap() = result.err();
+        refresh(&app);
+    });
+    Ok(())
+}
+
+fn relogin_steps(app: &AppHandle, main: &Path, id: &str, email: &str, before: Option<&str>, reopen: bool) -> Result<(), String> {
+    let st = app.state::<App>();
+    let set_busy = |text: String| {
+        *st.busy.lock().unwrap() = Some(text);
+        refresh(app);
+    };
+    st.store.log(&format!("relogin {id}: start"));
+    st.store.take_back(id)?;
+    st.store.swap(main, before, &Target::Account(id.to_string()), true)?;
+
+    let token = |p: &Path| claude::read_json(&p.join("config.json")).and_then(|c| c.get("oauth:tokenCacheV2").cloned());
+    let old = token(main);
+    st.waiting.store(true, Ordering::SeqCst);
+    set_busy(format!("Im Claude-Desktop-Fenster bei {email} neu anmelden (Sign in again). Danach geht es von selbst zurück."));
+    let started = Instant::now();
+    let mut changed_at: Option<(Instant, Option<serde_json::Value>)> = None;
+    let outcome = loop {
+        if st.cancel.load(Ordering::SeqCst) {
+            break Err(None);
+        }
+        if started.elapsed() > RELOGIN_WAIT {
+            break Err(Some(format!("keine neue Anmeldung für {email} innert 15 Minuten")));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        let now = token(main);
+        match claude::signed_in(main) {
+            Some(other) if other != id => {
+                st.waiting.store(false, Ordering::SeqCst);
+                st.store.log(&format!("relogin {id}: main Desktop signed in as {other} instead"));
+                return Err(format!("Im Haupt-Desktop ist jetzt ein anderer Account angemeldet als {email}; nichts zurückgewechselt"));
+            }
+            Some(_) if now.is_some() && now != old => match &changed_at {
+                Some((at, seen)) if *seen == now => {
+                    if at.elapsed() >= RELOGIN_SETTLE {
+                        break Ok(());
+                    }
+                }
+                _ => changed_at = Some((Instant::now(), now)),
+            },
+            _ => changed_at = None,
+        }
+    };
+    st.waiting.store(false, Ordering::SeqCst);
+    st.store.log(&format!("relogin {id}: {}", if outcome.is_ok() { "new login" } else { "no new login" }));
+
+    if let Some(prev) = before {
+        set_busy(format!("Wechsle zurück, {email} kommt wieder in sein Fenster …"));
+        st.store.swap(main, Some(id), &Target::Account(prev.to_string()), true)?;
+        if reopen {
+            st.store.open_instance(main, id)?;
+        }
+    }
+    // Cancelled is no error; the account is back as it was.
+    outcome.or_else(|e| e.map_or(Ok(()), Err))
 }
 
 // ---- commands ---------------------------------------------------------------
@@ -350,6 +458,20 @@ fn switch_account(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 fn add_account(app: AppHandle) -> Result<(), String> {
     begin_swap(&app, Target::New)
+}
+
+#[tauri::command]
+fn relogin(app: AppHandle, id: String) -> Result<(), String> {
+    if !claude::is_uuid(&id) {
+        return Err("ungültige Account-ID".into());
+    }
+    begin_relogin(&app, id)
+}
+
+/// Stops waiting for a new sign-in; the account goes back as it is.
+#[tauri::command]
+fn cancel_relogin(app: AppHandle) {
+    app.state::<App>().cancel.store(true, Ordering::SeqCst);
 }
 
 /// Opens the account in a Claude Desktop window of its own, next to the main one. The account
@@ -598,7 +720,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _| handle_args(app, &args)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .invoke_handler(tauri::generate_handler![get_view, switch_account, add_account, open_desktop, open_terminal, set_app, save_icon, claude_logo, hide_panel, fit_panel])
+        .invoke_handler(tauri::generate_handler![get_view, switch_account, add_account, relogin, cancel_relogin, open_desktop, open_terminal, set_app, save_icon, claude_logo, hide_panel, fit_panel])
         .setup(|app| {
             let root = claude::local_app_data().join("ClaudeAccountSwitcher");
             fs::create_dir_all(root.join("profiles"))?;
@@ -612,6 +734,8 @@ fn main() {
                 tried: Mutex::default(),
                 busy: Mutex::default(),
                 error: Mutex::default(),
+                waiting: AtomicBool::new(false),
+                cancel: AtomicBool::new(false),
                 hidden_at: Mutex::default(),
                 settings: Mutex::new(settings),
                 poll_now: Mutex::default(),

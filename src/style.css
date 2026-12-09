@@ -25,7 +25,10 @@ button.icon { border: 0; background: transparent; color: var(--sub); padding: 6p
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 button.primary:hover:not(:disabled) { background: #c8684a; }
 button.wide { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px; }
-.notice { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--active); color: var(--accent); font-weight: 600; }
+.notice { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--active); color: var(--accent); font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.notice[hidden] { display: none; }
+.notice > span { flex: 1; }
+.notice > button { flex: none; }
 .notice.error { color: var(--bad); }
 #list { display: flex; flex-direction: column; gap: 8px; }
 .card { border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 10px 12px; }

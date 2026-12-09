@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-beta.2 – 2026-12-09
+
+- **Neu anmelden** (right-click on an account): for an account whose own window asks for a new sign-in (*Claude Code needs a recent sign-in*) and lands in the main account instead. The browser hands a sign-in back with a `claude://` link, and Windows opens those in the main Desktop only, so an account's own window can never finish one. The app now switches the account into the main Desktop, where *Sign in again* works, waits until Claude holds a new login for that account, switches the main Desktop's account back and opens the account's window again with the new login. *Abbrechen* in the notice stops waiting and gives the account back as it was; after 15 minutes without a new sign-in the same happens. Signing in there with a different account stops without switching back.
+
 ## 0.4.0-beta.1 – 2026-12-09
 
 - **An account as an app of its own**: *App* on an account (or right-click › *Als App «Claude (Name)» einrichten*) puts `Claude (Name)` in the Start menu and on the desktop. It opens that account's own Claude Desktop window, also when the tray app is not running yet, and can be pinned to the taskbar. The same thing as a copy of Claude per account, without the copies: one installed Claude that keeps updating itself, a data folder per account as before. Right-click › *App … entfernen* takes the shortcuts away again; renamed accounts get their shortcuts renamed.
