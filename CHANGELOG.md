@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 – 2026-12-28
+
+First final release of the 0.4 line; the same as 0.4.0-beta.3. Since 0.3.0: close an account's Claude Desktop, sign an account in anew, and an account as an app of its own with its window title, taskbar button and icon. Details in the beta entries below.
+
 ## 0.4.0-beta.3 – 2026-12-28
 
 - **Schliessen**: a power button on the account and *Schliessen* in its right-click menu end that account's Claude Desktop, whether it runs in its own window or as the main one. Closing Claude's window only hides it in the tray, where its processes keep using memory and CPU. Claude is asked to quit first, as for a switch; only what is still running after 30 seconds is ended. Other accounts keep running. While a Claude Code process runs in that Desktop, the panel asks before closing. Both show only while that Desktop runs.
