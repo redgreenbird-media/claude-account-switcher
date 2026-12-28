@@ -144,17 +144,30 @@ fn owner(p: &win::Process, by_id: &HashMap<u32, &win::Process>) -> Option<String
     None
 }
 
-/// The processes of the Claude Desktop on `user_data` and its Code sessions' engines: (pid, parent pid).
+/// A process of one Claude Desktop.
+struct Member {
+    id: u32,
+    parent: u32,
+    /// A Code session's engine, not the Desktop itself.
+    engine: bool,
+}
+
+/// The processes of the Claude Desktop on `user_data` and its Code sessions' engines.
 /// Instances on other data folders are not among them.
-fn claude_processes(user_data: &Path) -> Vec<(u32, u32)> {
-    let procs: Vec<win::Process> = win::processes("claude.exe")
-        .into_iter()
+fn claude_processes(user_data: &Path) -> Vec<Member> {
+    members(&win::processes("claude.exe"), user_data)
+}
+
+/// Which of these processes belong to the Claude Desktop on `user_data`.
+fn members(all: &[win::Process], user_data: &Path) -> Vec<Member> {
+    let procs: Vec<&win::Process> = all
+        .iter()
         .filter(|p| {
             let path = p.path.to_ascii_lowercase();
             path.contains("\\windowsapps\\claude_") || path.contains("\\claude-code\\")
         })
         .collect();
-    let by_id: HashMap<u32, &win::Process> = procs.iter().map(|p| (p.id, p)).collect();
+    let by_id: HashMap<u32, &win::Process> = procs.iter().map(|p| (p.id, *p)).collect();
     let me = norm(&user_data.to_string_lossy());
     let default = is_default(user_data);
     procs
@@ -163,7 +176,7 @@ fn claude_processes(user_data: &Path) -> Vec<(u32, u32)> {
             Some(dir) => dir == me,
             None => default,
         })
-        .map(|p| (p.id, p.parent))
+        .map(|p| Member { id: p.id, parent: p.parent, engine: p.path.to_ascii_lowercase().contains("\\claude-code\\") })
         .collect()
 }
 
@@ -172,9 +185,20 @@ pub fn is_running(user_data: &Path) -> bool {
     !claude_processes(user_data).is_empty()
 }
 
+/// `None` if no Claude Desktop runs on `user_data`, else whether a Code session's engine runs in it.
+pub fn running(user_data: &Path) -> Option<bool> {
+    let procs = claude_processes(user_data);
+    (!procs.is_empty()).then(|| procs.iter().any(|p| p.engine))
+}
+
 /// The processes of the Claude Desktop on `user_data` (with its Code engines).
 pub fn claude_pids(user_data: &Path) -> Vec<u32> {
-    claude_processes(user_data).into_iter().map(|(id, _)| id).collect()
+    claude_processes(user_data).into_iter().map(|p| p.id).collect()
+}
+
+/// The app itself among them: those no other of them started.
+fn roots(procs: &[Member]) -> Vec<u32> {
+    procs.iter().filter(|p| !procs.iter().any(|o| o.id == p.parent)).map(|p| p.id).collect()
 }
 
 /// Closes Claude Desktop the way Windows does for an update or sign-out, so it
@@ -187,10 +211,7 @@ pub fn stop(user_data: &Path) -> Result<(), String> {
     if running.is_empty() {
         return Ok(());
     }
-    let ids: Vec<u32> = running.iter().map(|(id, _)| *id).collect();
-    // The app itself: the Claude processes no other Claude process started.
-    let apps: Vec<u32> = running.iter().filter(|(_, parent)| !ids.contains(parent)).map(|(id, _)| *id).collect();
-    win::request_quit(&apps);
+    win::request_quit(&roots(&running));
     if !wait_gone(user_data, Duration::from_secs(30)) {
         for id in claude_pids(user_data) {
             win::end(id);
@@ -439,6 +460,34 @@ mod tests {
     }
 
     #[test]
+    fn only_the_asked_desktops_processes_are_chosen() {
+        let p = |id: u32, parent: u32, path: String, cmdline: String| win::Process { id, parent, path, cmdline };
+        let app = r"C:\Program Files\WindowsApps\Claude_6_x64__pzs\app\Claude.exe".to_string();
+        let main = local_app_data().join("Claude-Data").join("claude_pzs");
+        let (b, c) = (PathBuf::from(r"C:\s\desktop\b"), PathBuf::from(r"C:\s\desktop\c"));
+        let window = |dir: &Path| format!(r#"x --user-data-dir="{}""#, dir.display());
+        let engine = |dir: &Path| format!(r"{}\claude-code\2.1\claude.exe", dir.display());
+        let all = [
+            p(10, 1, app.clone(), "x".into()),
+            p(11, 10, engine(&main), String::new()),
+            p(20, 1, app.clone(), window(&b)),
+            p(21, 20, app.clone(), "x --type=renderer".into()),
+            p(22, 20, engine(&b), String::new()),
+            p(30, 1, app, window(&c)),
+            // A Claude Code installed on its own, and another program's claude.exe.
+            p(40, 1, r"C:\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe".into(), String::new()),
+            p(50, 10, r"C:\other\claude.exe".into(), String::new()),
+        ];
+        let ids = |dir: &Path| members(&all, dir).iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(&main), [10, 11]);
+        assert_eq!(ids(&b), [20, 21, 22]);
+        assert_eq!(ids(&c), [30]);
+        assert_eq!(roots(&members(&all, &b)), [20]);
+        assert!(members(&all, &b).iter().any(|m| m.engine));
+        assert!(!members(&all, &c).iter().any(|m| m.engine));
+    }
+
+    #[test]
     fn family_from_folder() {
         assert_eq!(package_family(Path::new(r"C:\x\Claude-Data\claude_pzs8sxrjxfjjc")), "Claude_pzs8sxrjxfjjc");
     }
@@ -448,9 +497,16 @@ mod tests {
     fn finds_running_claude() {
         let ud = find_user_data().expect("Claude Desktop data folder");
         let running = claude_processes(&ud);
-        let ids: Vec<u32> = running.iter().map(|(id, _)| *id).collect();
-        let apps: Vec<u32> = running.iter().filter(|(_, parent)| !ids.contains(parent)).map(|(id, _)| *id).collect();
-        println!("{} -> {} processes, app {:?}, signed in {:?}", ud.display(), ids.len(), apps, signed_in(&ud));
+        let apps = roots(&running);
+        println!("{} -> {} processes, app {:?}, signed in {:?}", ud.display(), running.len(), apps, signed_in(&ud));
+        // What closing each Desktop would end (nothing is ended here).
+        let windows = local_app_data().join("ClaudeAccountSwitcher").join("desktop");
+        for dir in std::iter::once(ud).chain(fs::read_dir(windows).into_iter().flatten().flatten().map(|e| e.path())) {
+            let procs = claude_processes(&dir);
+            let ids: Vec<u32> = procs.iter().map(|p| p.id).collect();
+            let engines: Vec<u32> = procs.iter().filter(|p| p.engine).map(|p| p.id).collect();
+            println!("{}: processes {ids:?}, app {:?}, engines {engines:?}", dir.display(), roots(&procs));
+        }
         assert_eq!(apps.len(), 1, "one Claude Desktop main process");
     }
 }

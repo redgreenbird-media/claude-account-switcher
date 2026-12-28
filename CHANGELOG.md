@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-beta.3 – 2026-12-28
+
+- **Schliessen**: a power button on the account and *Schliessen* in its right-click menu end that account's Claude Desktop, whether it runs in its own window or as the main one. Closing Claude's window only hides it in the tray, where its processes keep using memory and CPU. Claude is asked to quit first, as for a switch; only what is still running after 30 seconds is ended. Other accounts keep running. While a Claude Code process runs in that Desktop, the panel asks before closing. Both show only while that Desktop runs.
+- The error notice reads *Fehlgeschlagen* (it read *Wechsel fehlgeschlagen* for any error).
+
 ## 0.4.0-beta.2 – 2026-12-09
 
 - **Neu anmelden** (right-click on an account): for an account whose own window asks for a new sign-in (*Claude Code needs a recent sign-in*) and lands in the main account instead. The browser hands a sign-in back with a `claude://` link, and Windows opens those in the main Desktop only, so an account's own window can never finish one. The app now switches the account into the main Desktop, where *Sign in again* works, waits until Claude holds a new login for that account, switches the main Desktop's account back and opens the account's window again with the new login. *Abbrechen* in the notice stops waiting and gives the account back as it was; after 15 minutes without a new sign-in the same happens. Signing in there with a different account stops without switching back.

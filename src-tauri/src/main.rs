@@ -83,6 +83,10 @@ struct AccountView {
     terminal: Option<String>,
     /// Runs in a Claude Desktop window of its own.
     in_window: bool,
+    /// Its Claude Desktop runs, in the main one or its own window, so it can be closed.
+    running: bool,
+    /// A Code session's engine runs in that Desktop.
+    code_running: bool,
     /// The name its app and window carry: `Claude (<label>)`.
     label: String,
     /// What its icon was drawn from, once there is one.
@@ -244,6 +248,8 @@ impl App {
                 let sample = [shared.cloned(), own].into_iter().flatten().max_by_key(|s| s.at);
                 let rec = recorded.get(id);
                 let windows = usage::windows(rec, sample.as_ref(), now);
+                let is_current = Some(id) == current.as_ref();
+                let open: Vec<bool> = self.store.desktops(user_data.as_deref(), id).iter().filter_map(|d| claude::running(d)).collect();
                 let email = info
                     .as_ref()
                     .map(|i| i.email.clone())
@@ -253,12 +259,14 @@ impl App {
                 AccountView {
                     id: id.clone(),
                     name: info.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
-                    is_current: Some(id) == current.as_ref(),
+                    is_current,
                     has_profile: self.store.has_profile(id),
                     measured_at: windows.iter().filter_map(|w| w.at).max(),
                     windows,
                     terminal: parallel::signed_in_as(id),
-                    in_window: Some(id) != current.as_ref() && self.store.instance_running(id),
+                    in_window: !is_current && !open.is_empty(),
+                    running: !open.is_empty(),
+                    code_running: open.contains(&true),
                     label: apps::label(&info.as_ref().map(|i| i.name.clone()).unwrap_or_default(), &email),
                     icon_key: self.store.icon_key(id),
                     app: self.settings.lock().unwrap().apps.get(id).is_some_and(|p| p.iter().any(|p| p.exists())),
@@ -344,10 +352,31 @@ fn claim(app: &AppHandle, what: String) -> Result<(), String> {
     let st = app.state::<App>();
     let mut busy = st.busy.lock().unwrap();
     if busy.is_some() {
-        return Err("Ein Wechsel läuft schon".into());
+        return Err("Es läuft schon ein Wechsel oder ein Schliessen".into());
     }
     *busy = Some(what);
     *st.error.lock().unwrap() = None;
+    Ok(())
+}
+
+/// Ends the account's Claude Desktop with all its processes: closing its window only hides it in
+/// the tray. Other accounts' Desktops keep running.
+fn begin_close(app: &AppHandle, id: String) -> Result<(), String> {
+    let st = app.state::<App>();
+    let email = st.view().accounts.into_iter().find(|a| a.id == id).ok_or("unbekannter Account")?.email;
+    claim(app, format!("Schliesse Claude Desktop von {email} …"))?;
+    refresh(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let st = app.state::<App>();
+        // Read now that no switch can move the account.
+        let desktops = st.store.desktops(claude::find_user_data().as_deref(), &id);
+        let result = desktops.iter().try_for_each(|dir| claude::stop(dir));
+        st.store.log(&format!("close {id}: {}", result.as_ref().map_or_else(String::as_str, |_| "done")));
+        *st.busy.lock().unwrap() = None;
+        *st.error.lock().unwrap() = result.err();
+        refresh(&app);
+    });
     Ok(())
 }
 
@@ -466,6 +495,14 @@ fn relogin(app: AppHandle, id: String) -> Result<(), String> {
         return Err("ungültige Account-ID".into());
     }
     begin_relogin(&app, id)
+}
+
+#[tauri::command]
+fn close_desktop(app: AppHandle, id: String) -> Result<(), String> {
+    if !claude::is_uuid(&id) {
+        return Err("ungültige Account-ID".into());
+    }
+    begin_close(&app, id)
 }
 
 /// Stops waiting for a new sign-in; the account goes back as it is.
@@ -720,7 +757,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _| handle_args(app, &args)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .invoke_handler(tauri::generate_handler![get_view, switch_account, add_account, relogin, cancel_relogin, open_desktop, open_terminal, set_app, save_icon, claude_logo, hide_panel, fit_panel])
+        .invoke_handler(tauri::generate_handler![get_view, switch_account, add_account, relogin, cancel_relogin, close_desktop, open_desktop, open_terminal, set_app, save_icon, claude_logo, hide_panel, fit_panel])
         .setup(|app| {
             let root = claude::local_app_data().join("ClaudeAccountSwitcher");
             fs::create_dir_all(root.join("profiles"))?;

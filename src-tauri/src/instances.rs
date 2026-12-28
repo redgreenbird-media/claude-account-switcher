@@ -39,9 +39,11 @@ impl Store {
         claude::signed_in(&self.instance(id))
     }
 
-    pub fn instance_running(&self, id: &str) -> bool {
-        let dir = self.instance(id);
-        dir.is_dir() && claude::is_running(&dir)
+    /// The data folders the account's Claude Desktop can run on: the main one while it is signed
+    /// in there, and its own window's.
+    pub fn desktops(&self, main: Option<&Path>, id: &str) -> Vec<PathBuf> {
+        let main = main.filter(|m| claude::signed_in(m).as_deref() == Some(id)).map(Path::to_path_buf);
+        main.into_iter().chain(Some(self.instance(id)).filter(|d| d.is_dir())).collect()
     }
 
     /// The saved profile holds a newer login than the window's folder (or the folder has none).
@@ -131,6 +133,21 @@ mod tests {
         config["oauth:tokenCacheV2"] = Value::String(format!("token-{cookie}"));
         config["lastKnownAccountUuid"] = Value::String(id.into());
         write_json(&user_data.join("config.json"), &config).unwrap();
+    }
+
+    #[test]
+    fn desktops_of_an_account() {
+        let root = std::env::temp_dir().join(format!("claude-accounts-test-desktops-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let main = root.join("main");
+        let store = Store { root: root.join("store") };
+        sign_in(&main, A, "cookie-a");
+        fs::create_dir_all(store.instance(B)).unwrap();
+        // The main Desktop counts for its own account only, a window only once it exists.
+        assert_eq!(store.desktops(Some(&main), A), [main.clone()]);
+        assert_eq!(store.desktops(Some(&main), B), [store.instance(B)]);
+        assert!(store.desktops(None, A).is_empty());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

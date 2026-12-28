@@ -108,16 +108,30 @@ function closeMenu() {
   openMenu = null;
 }
 
-function showMenu(e, items) {
+function showMenu(e, items, text) {
   e.preventDefault();
   closeMenu();
+  // A button pressed with the keyboard reports no pointer position: open next to it.
+  let { clientX: x, clientY: y } = e;
+  if (!x && !y) ({ left: x, bottom: y } = e.target.getBoundingClientRect());
   openMenu = el('div', { class: 'menu', role: 'menu' },
+    text ? el('p', {}, text) : null,
     items.filter(Boolean).map(([label, act]) => el('button', { role: 'menuitem', onclick: () => { closeMenu(); act(); } }, label)));
   document.body.append(openMenu);
   const { width, height } = openMenu.getBoundingClientRect();
-  openMenu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - width - 4))}px`;
-  openMenu.style.top = `${Math.max(4, e.clientY + height > innerHeight - 4 ? e.clientY - height : e.clientY)}px`;
+  openMenu.style.left = `${Math.max(4, Math.min(x, innerWidth - width - 4))}px`;
+  openMenu.style.top = `${Math.max(4, y + height > innerHeight - 4 ? y - height : y)}px`;
   openMenu.querySelector('button')?.focus();
+}
+
+function powerIcon() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of [['viewBox', '0 0 16 16'], ['width', '14'], ['height', '14']]) svg.setAttribute(k, v);
+  const path = document.createElementNS(NS, 'path');
+  for (const [k, v] of [['d', 'M8 2v6M4.8 4.2a5 5 0 1 0 6.4 0'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.6'], ['stroke-linecap', 'round']]) path.setAttribute(k, v);
+  svg.append(path);
+  return svg;
 }
 
 function el(tag, props = {}, ...children) {
@@ -164,6 +178,13 @@ function bar(w, now) {
   );
 }
 
+// Ends the account's Claude Desktop; asks first while a Code session runs there.
+function closeDesktop(e, a) {
+  const go = () => run(invoke('close_desktop', { id: a.id }));
+  if (!a.codeRunning) return go();
+  showMenu(e, [['Trotzdem schliessen', go], ['Abbrechen', () => {}]], 'Dort läuft noch Claude Code. Beim Schliessen wird die Sitzung beendet.');
+}
+
 function card(a, busy) {
   const title = a.name || a.email.split('@')[0];
   const action = a.isCurrent
@@ -190,15 +211,16 @@ function card(a, busy) {
     run(invoke('open_desktop', { id: a.id }));
   };
   const appName = `Claude (${a.label})`;
-  const menuItems = [
+  const menuItems = (e) => [
     !a.isCurrent && !a.inWindow && a.hasProfile && !busy ? ['Wechseln', () => run(invoke('switch_account', { id: a.id }))] : null,
     !a.isCurrent && (a.hasProfile || a.inWindow) && !busy ? ['Neu anmelden', () => run(invoke('relogin', { id: a.id }))] : null,
     showable ? [a.isCurrent ? 'Claude Desktop zeigen' : a.inWindow ? 'Fenster zeigen' : 'In eigenem Fenster öffnen', () => run(invoke('open_desktop', { id: a.id }))] : null,
+    a.running && !busy ? ['Schliessen', () => closeDesktop(e, a)] : null,
     ['Terminal öffnen', () => run(invoke('open_terminal', { id: a.id }))],
     a.app ? [`App «${appName}» entfernen`, () => run(setApp(a, false))] : [`Als App «${appName}» einrichten`, () => run(setApp(a, true))],
   ];
   return el('article', {
-    oncontextmenu: (e) => showMenu(e, menuItems),
+    oncontextmenu: (e) => showMenu(e, menuItems(e)),
     class: `card${a.isCurrent ? ' current' : ''}${showable ? ' showable' : ''}`,
     title: showable ? (a.isCurrent ? 'Claude Desktop nach vorne holen' : a.inWindow ? 'Das Claude-Desktop-Fenster dieses Accounts nach vorne holen' : 'Claude Desktop mit diesem Account in einem eigenen Fenster öffnen') : undefined,
     role: showable ? 'button' : undefined,
@@ -210,6 +232,16 @@ function card(a, busy) {
       el('div', { class: 'avatar', style: `background:${color(a.email)}` }, initials(a.name, a.email)),
       el('div', { class: 'who' }, el('b', {}, title), el('span', {}, a.email)),
       action,
+      // The place stays when nothing runs, so the card does not move.
+      a.running
+        ? el('button', {
+          class: 'icon power',
+          disabled: busy,
+          title: 'Claude Desktop dieses Accounts schliessen (läuft sonst im Hintergrund weiter)',
+          'aria-label': `Claude Desktop von ${title} schliessen`,
+          onclick: (e) => closeDesktop(e, a),
+        }, powerIcon())
+        : el('span', {}),
     ),
     el('div', { class: 'bars' }, a.windows.map((w) => bar(w, view.now))),
     el('div', { class: 'foot' },
@@ -239,7 +271,7 @@ function render() {
   const notice = $('notice');
   notice.hidden = !(view.busy || view.error);
   notice.replaceChildren(
-    el('span', {}, view.busy || (view.error ? `Wechsel fehlgeschlagen: ${view.error}` : '')),
+    el('span', {}, view.busy || (view.error ? `Fehlgeschlagen: ${view.error}` : '')),
     view.waiting ? el('button', { title: 'Nicht mehr warten: der Account geht unverändert zurück', onclick: () => run(invoke('cancel_relogin')) }, 'Abbrechen') : null,
   );
   notice.className = `notice${view.error && !view.busy ? ' error' : ''}`;
